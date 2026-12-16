@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyinstrcomm"
+dynamic = ["version"]
+description = "Command/response communication with laboratory instruments over serial ports (pyserial) and GPIB, USB, LAN (PyVISA)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pyserial"]
+authors = [{ name = "Andrea Dagmar Pajdarova", email = "pajdarova@gmail.com" }]
+keywords = ["serial", "rs232", "gpib", "visa", "scpi", "instrument control"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+    "Topic :: System :: Hardware",
+]
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.optional-dependencies]
+visa = ["pyvisa"]
+test = ["pyvisa", "pyvisa-sim"]
+
+[project.scripts]
+pyinstrcomm = "pyinstrcomm.instrcomm:console"
+
+[tool.setuptools.dynamic]
+version = { attr = "pyinstrcomm.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

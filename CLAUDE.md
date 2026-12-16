@@ -24,7 +24,7 @@
 
 ## What this is
 
-`pyinstrcomm`: command/response communication with laboratory instruments over serial ports (pyserial) and GPIB, USB, LAN (PyVISA); class `InstrComm`. Split off from the Experiment-Skeleton-System project on 2026-12-16, in the same way as pyPicoCommands. Experiment-Skeleton-System uses this package and has no copy of its own.
+`pyinstrcomm`: command/response communication with laboratory instruments over serial ports (pyserial) and GPIB, USB, LAN (PyVISA); class `InstrComm`. Split off from the Experiment-Skeleton-System project on 2026-12-16, in the same way as pyPicoCommands. GitHub: https://github.com/pajdarova/pyInstrComm (branch `main`). Experiment-Skeleton-System uses this package and has no copy of its own.
 
 - Layout: `src/pyinstrcomm/` (`instrcomm.py` main module, `__main__.py` console), `tests/test_instrcomm.py`, `docs/HW_TEST_PLAN.md`.
 - License: MIT, taken over from pyPicoCommands.

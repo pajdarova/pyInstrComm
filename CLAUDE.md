@@ -32,8 +32,8 @@
 
 ## Python environment
 
-- This project has no virtual environment of its own. Run the tests with the Python of the Experiment-Skeleton-System project (Python 3.15, `uv`), with the sources on the path:
-  `PYTHONPATH=src <path to Experiment-Skeleton-System>/.venv/Scripts/python.exe -B -m unittest discover tests`
+- This project has no virtual environment of its own. It is installed as an editable package (`uv pip install -e`) in the `.venv` of the Experiment-Skeleton-System project (Python 3.15, `uv`), so changes here take effect there at once. Run the tests with that Python:
+  `<path to Experiment-Skeleton-System>/.venv/Scripts/python.exe -B -m unittest discover tests`
 - Dependencies are deliberately not pinned: the project runs on the freshest versions. If something breaks after an upgrade, fix the code or report it rather than pinning versions.
 - Build check: `uv build`; test an install in a throw-away venv.
 

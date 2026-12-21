@@ -27,7 +27,8 @@ with InstrComm("GPIB0::22::INSTR", tx_term="LF", timeout=2.0) as dmm:
 
 Features: text and binary transactions, echo check, ACK/NAK, binary frames with
 checksums, IEEE 488.2 blocks, status byte / SRQ / trigger on GPIB, timeouts per
-stage, `abort()` from any thread and a shared `stop_event`.
+stage, and `stop()` from any thread, which ends the running call with all its
+steps.
 
 ## Install
 

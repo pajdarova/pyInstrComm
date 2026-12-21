@@ -196,7 +196,7 @@ Waiting for a response on message connections (``wait``)
 ========================================================
 * ``"SLICED"`` (default) - the first byte of the response is read with a
   short VISA timeout (0.1 s) again and again until it arrives, the overall
-  ``timeout`` expires or ``abort()`` is called. Reading one byte cannot lose
+  ``timeout`` expires or ``stop()`` is called. Reading one byte cannot lose
   data. The rest of the message is then read in chunks of ``chunk_size``
   bytes, each with the VISA timeout ``inter_byte_timeout`` (or
   ``timeout``). Works with every instrument.
@@ -209,21 +209,31 @@ Waiting for a response on message connections (``wait``)
   instrument must be told to request service when the response is ready,
   e.g. ``*SRE 16`` (SRQ on MAV) or ``*ESE 1; *SRE 32`` with ``*OPC``.
 
-``abort()`` during the reading of a message that has already started (a
+``stop()`` during the reading of a message that has already started (a
 long binary block) sends Device Clear to the instrument (it discards its
 output queue, so the rest of the message cannot spoil the next
 transaction) and raises ``ExceptionInstrCommAborted``.
 
 Interrupting long operations
 ============================
-* ``abort()`` may be called from any thread (a GUI STOP button) at any
-  time; it does not wait for the internal lock. The operation in progress
-  raises ``ExceptionInstrCommAborted`` within about 0.1 s. The request is
-  cleared at the start of the next operation (so a request made between two
-  operations is lost; use ``stop_event`` for a persistent stop).
-* ``stop_event`` - an optional external ``threading.Event`` shared e.g. with
-  the PicoScope and the rest of the experiment. While it is set, every
-  operation aborts; the module never clears it.
+* ``stop()`` may be called from any thread (a GUI STOP button) at any
+  time; it does not wait for the internal lock. It ends every call that
+  started before it, as a whole: the call raises ``ExceptionInstrCommAborted``
+  within about 0.1 s, including all its remaining steps (retries, further
+  lines of ``read_lines``) and the calls of other threads that are still
+  waiting for the lock. ``received`` of the exception holds the bytes
+  received so far (the incomplete response, if any).
+* ``stop()`` leaves nothing behind: a call made after it runs normally. A
+  program that runs several calls in a row must therefore check its own
+  stop request between them (a ``stop()`` made while no call is running
+  has no effect).
+* ``stop()`` does not close the connection and does not change the
+  instrument (except Device Clear while a message is being transferred,
+  see above); putting the instrument into a safe state is the job of the
+  calling program.
+* How it works: ``stop()`` increments a counter; each call remembers the
+  counter when it starts (calls nested inside it share that value) and
+  ends as soon as the counter differs.
 * Ctrl+C (KeyboardInterrupt) discards the input buffer and is re-raised.
   A VISA call that is already running finishes first (at most one slice
   while waiting, one chunk while transferring).
@@ -281,6 +291,7 @@ bit 4, RQS bit 6, arbitrary block response data), CRC parameters from the
 (https://reveng.sourceforge.io/crc-catalogue/).
 """
 
+import functools
 import os
 import re
 import struct
@@ -297,7 +308,7 @@ pyvisa = None
 
 #> Longest time spent in one blocking call while waiting on a stream
 #> connection or polling the status byte; it bounds the reaction time to
-#> abort() and the resolution of all timeouts.
+#> stop() and the resolution of all timeouts.
 _SLICE = 0.05
 
 #> VISA timeout of the one-byte probe read on message connections
@@ -312,6 +323,30 @@ _NAK_DETAIL_WAIT = 0.2
 STB_MAV = 0x10          #> Message AVailable (bit 4)
 STB_ESB = 0x20          #> Event Status Bit (bit 5)
 STB_RQS = 0x40          #> ReQuest Service / Master Summary Status (bit 6)
+
+
+# *****************************************************************************
+# Calls that stop() can end
+# *****************************************************************************
+def _stoppable(method):
+    """Decorator of the methods that start a call stop() can end. The
+    outermost such method of a thread remembers the stop counter; methods
+    called inside it (query_values -> query) share that value, so stop()
+    ends the whole outer call."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        calls = self._calls
+        depth = getattr(calls, "depth", 0)
+        if depth == 0:
+            calls.gen = self._stop_gen
+        calls.depth = depth + 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            calls.depth = depth
+            if depth == 0:
+                del calls.gen
+    return wrapper
 
 
 # *****************************************************************************
@@ -369,7 +404,8 @@ class ExceptionInstrCommFrame(ExceptionInstrComm):
 
 
 class ExceptionInstrCommAborted(ExceptionInstrComm):
-    """The operation was interrupted by abort() or by stop_event."""
+    """The call was ended by stop(). `received` holds the bytes received so
+    far (the incomplete response, if any)."""
 
 
 class _FinderError(Exception):
@@ -1448,7 +1484,6 @@ class InstrComm:
         send_end        assert END with the last sent byte (default True)
     Others:
         frame           default Frame for send_frame/read_frame/query_frame
-        stop_event      external threading.Event aborting all operations
         log             callback log(direction, data), e.g. print_log
         sim             SimDevice used with address="SIM" (default: a new one)
     """
@@ -1468,7 +1503,7 @@ class InstrComm:
         timeout=1.0, echo_timeout=None, inter_byte_timeout=None,
         write_timeout=1.0, char_delay=0.0, command_delay=0.0,
         flush_before=True, wait="SLICED", chunk_size=20480, send_end=True,
-        frame=None, stop_event=None, log=None, sim=None)
+        frame=None, log=None, sim=None)
 
     def __init__(self, address: str = None, **settings):
         """Store the settings; the connection is opened by open() (or `with`)."""
@@ -1476,7 +1511,9 @@ class InstrComm:
         self._rx = bytearray()                #> received, not yet used bytes
         self._ends = []                       #> END positions in _rx (message mode)
         self._lock = threading.RLock()        #> one transaction at a time
-        self._abort = threading.Event()       #> abort() request
+        self._stop_gen = 0                    #> incremented by stop()
+        self._stop_lock = threading.Lock()    #> guards _stop_gen
+        self._calls = threading.local()       #> per thread: depth, gen of the call
         self._command = None                  #> command of the running transaction
         for key in self._DEFAULTS:
             setattr(self, self._attr(key), None)
@@ -1565,10 +1602,6 @@ class InstrComm:
             elif key == "frame":
                 if value is not None and not isinstance(value, Frame):
                     raise ExceptionInstrComm("frame must be a Frame or None")
-                new[key] = value
-            elif key == "stop_event":
-                if value is not None and not hasattr(value, "is_set"):
-                    raise ExceptionInstrComm("stop_event must be a threading.Event")
                 new[key] = value
             elif key == "log":
                 if value is not None and not callable(value):
@@ -1762,19 +1795,21 @@ class InstrComm:
             self._logger(direction, bytes(data))
 
     # =========================================================================
-    # Abort
+    # Stop
     # =========================================================================
-    def abort(self):
-        """Interrupt the operation in progress (any thread, no lock)."""
-        self._abort.set()
+    def stop(self):
+        """End every call that started before this one (any thread, no lock,
+        returns at once). See "Interrupting long operations"."""
+        with self._stop_lock:
+            self._stop_gen += 1
 
     def _aborted(self) -> bool:
-        return self._abort.is_set() or (
-            self._stop_event is not None and self._stop_event.is_set())
+        """True when stop() was called after the current call started."""
+        return getattr(self._calls, "gen", self._stop_gen) != self._stop_gen
 
     def _check_abort(self):
         if self._aborted():
-            raise ExceptionInstrCommAborted("operation aborted", self._command)
+            raise ExceptionInstrCommAborted("stopped by stop()", self._command, self._rx)
 
     def _sleep(self, seconds: float):
         """Interruptible sleep."""
@@ -1859,16 +1894,17 @@ class InstrComm:
         return bytes(out), end
 
     def _abort_message(self):
-        """abort() while a message is being transferred: Device Clear makes
+        """stop() while a message is being transferred: Device Clear makes
         the instrument drop the rest of its output."""
-        self._log("DROP", self._clear_rx())
+        part = self._clear_rx()
+        self._log("DROP", part)
         try:
             self._log("CTRL", b"CLEAR")
             self._port.clear()
         except Exception:
             pass
-        raise ExceptionInstrCommAborted("operation aborted during a message "
-                                        "transfer (Device Clear sent)", self._command)
+        raise ExceptionInstrCommAborted("stopped by stop() during a message "
+                                        "transfer (Device Clear sent)", self._command, part)
 
     def _read(self, finder, timeout, what: str, idle=None, idle_end=False):
         """Read until `finder(buffer)` returns (value, consumed).
@@ -2206,6 +2242,7 @@ class InstrComm:
     # =========================================================================
     # Transaction
     # =========================================================================
+    @_stoppable
     def _transaction(self, command, data: bytes, checked: int, text: bool, reader,
                      timeout=-1):
         """Run one transaction (see the module docstring), with retries.
@@ -2216,7 +2253,7 @@ class InstrComm:
         timeout  replaces the `timeout` setting for this transaction (-1 = no)"""
         with self._lock:
             self._need_open()
-            self._abort.clear()
+            self._check_abort()
             self._command = command
             saved = self._timeout
             if timeout != -1:
@@ -2251,7 +2288,7 @@ class InstrComm:
                         if attempt >= self._retries:
                             raise
                     except BaseException:
-                        #> KeyboardInterrupt, abort, device error, VISA error
+                        #> KeyboardInterrupt, stop(), device error, VISA error
                         self._discard_input()
                         raise
             finally:
@@ -2284,12 +2321,13 @@ class InstrComm:
                                 lambda: self._read_text_lines(int(lines)), timeout)
         return out[0] if lines == 1 else out
 
+    @_stoppable
     def read_line(self, timeout: float = -1) -> str:
         """Read one text line without sending (e.g. data a device sends on
         its own). timeout -1 = the `timeout` setting."""
         with self._lock:
             self._need_open()
-            self._abort.clear()
+            self._check_abort()
             t = self._timeout if timeout == -1 else timeout
             try:
                 raw = self._raw_line(t)
@@ -2300,6 +2338,7 @@ class InstrComm:
                 self._discard_input()
                 raise
 
+    @_stoppable
     def read_lines(self, n: int, timeout: float = -1) -> list:
         """Read `n` text lines without sending."""
         return [self.read_line(timeout) for _ in range(int(n))]
@@ -2355,10 +2394,11 @@ class InstrComm:
             return self._read(self._never, t, "read", idle=idle, idle_end=True)
         return self._plain_read(reader, timeout)
 
+    @_stoppable
     def _plain_read(self, reader, timeout):
         with self._lock:
             self._need_open()
-            self._abort.clear()
+            self._check_abort()
             try:
                 return reader(self._timeout if timeout == -1 else timeout)
             except BaseException:
@@ -2415,6 +2455,7 @@ class InstrComm:
         return self._plain_read(lambda t: self._read(self._block_finder(), t, "block"),
                                 timeout)
 
+    @_stoppable
     def query_values(self, command: str, fmt: str = "ASCII", big_endian: bool = False,
                      separator: str = ",", converter=float, container=list,
                      timeout: float = -1):
@@ -2480,13 +2521,14 @@ class InstrComm:
         VXI-11 device_trigger)."""
         self._control("TRIGGER", self._port.trigger)
 
+    @_stoppable
     def wait_srq(self, timeout: float = -1) -> int:
         """Wait for a Service Request, interruptibly in slices; return the
         status byte read by the following serial poll (it clears the
         request). Raises ExceptionInstrCommTimeout or ...Aborted."""
         with self._lock:
             self._need_open()
-            self._abort.clear()
+            self._check_abort()
             t = self._timeout if timeout == -1 else _seconds(timeout, "timeout")
             deadline = None if t is None else time.monotonic() + t
             while True:

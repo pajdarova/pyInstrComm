@@ -363,34 +363,80 @@ class TestBinary(unittest.TestCase):
             Frame(size=2, checksum="MD5")
 
 
-class TestAbort(unittest.TestCase):
+class TestStop(unittest.TestCase):
 
-    def test_abort_from_thread(self):
+    def test_stop_from_thread(self):
         s = make(SimDevice(), timeout=None)
-        threading.Timer(0.2, s.abort).start()
+        threading.Timer(0.2, s.stop).start()
         t0 = time.monotonic()
         with self.assertRaises(ExceptionInstrCommAborted):
             s.query("NOTHING?")
         self.assertLess(time.monotonic() - t0, 0.5)
-        # the next operation is not affected by the old request
+        # the next call is not affected by the old stop()
         s.configure(timeout=0.1)
         with self.assertRaises(ExceptionInstrCommTimeout):
             s.query("NOTHING?")
 
-    def test_stop_event(self):
-        ev = threading.Event()
-        s = make(SimDevice({"Q?": "1"}), timeout=None, stop_event=ev)
-        threading.Timer(0.15, ev.set).start()
-        with self.assertRaises(ExceptionInstrCommAborted):
-            s.read_line()
-        with self.assertRaises(ExceptionInstrCommAborted):   # stays set
-            s.query("Q?")
-        ev.clear()
+    def test_stop_between_calls_has_no_effect(self):
+        s = make(SimDevice({"Q?": "1"}))
+        s.stop()
         self.assertEqual(s.query("Q?"), "1")
 
-    def test_abort_during_command_delay(self):
+    def test_stop_ends_waiting_calls_of_other_threads(self):
+        # thread A waits for a reply and holds the lock, thread B waits for
+        # the lock; stop() ends both, a later call works normally
+        s = make(SimDevice({"Q?": "1"}), timeout=None)
+        results = {}
+
+        def call(name, command):
+            try:
+                results[name] = s.query(command)
+            except ExceptionInstrCommAborted:
+                results[name] = "ABORTED"
+        a = threading.Thread(target=call, args=("a", "NOTHING?"))
+        a.start()
+        time.sleep(0.1)
+        b = threading.Thread(target=call, args=("b", "Q?"))
+        b.start()
+        time.sleep(0.1)
+        s.stop()
+        a.join(1)
+        b.join(1)
+        self.assertEqual(results, {"a": "ABORTED", "b": "ABORTED"})
+        self.assertEqual(s.query("Q?"), "1")
+
+    def test_stop_ends_all_steps_of_a_call(self):
+        # read_lines(3): the first line is there, then stop(); no further
+        # line is waited for
+        sim = SimDevice()
+        s = make(sim, timeout=None)
+        sim.inject(b"L1\n")
+        threading.Timer(0.2, s.stop).start()
+        t0 = time.monotonic()
+        with self.assertRaises(ExceptionInstrCommAborted):
+            s.read_lines(3)
+        self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_stop_keeps_partial_data(self):
+        sim = SimDevice()
+        s = make(sim, timeout=None)
+        sim.inject(b"12")
+        threading.Timer(0.2, s.stop).start()
+        with self.assertRaises(ExceptionInstrCommAborted) as cm:
+            s.read_line()
+        self.assertEqual(cm.exception.received, b"12")
+
+    def test_stop_ends_retries(self):
+        s = make(SimDevice(), timeout=0.3, retries=5)
+        threading.Timer(0.1, s.stop).start()
+        t0 = time.monotonic()
+        with self.assertRaises(ExceptionInstrCommAborted):
+            s.query("NOTHING?")
+        self.assertLess(time.monotonic() - t0, 0.3)
+
+    def test_stop_during_command_delay(self):
         s = make(SimDevice({"A": None}), command_delay=5)
-        threading.Timer(0.1, s.abort).start()
+        threading.Timer(0.1, s.stop).start()
         t0 = time.monotonic()
         with self.assertRaises(ExceptionInstrCommAborted):
             s.write("A")
@@ -496,23 +542,24 @@ class TestMessage(unittest.TestCase):
             s.query("Q?")
         self.assertTrue(cm.exception.received.startswith(b"12"))
 
-    def test_abort_while_waiting(self):
+    def test_stop_while_waiting(self):
         s = make_msg(timeout=None)
-        threading.Timer(0.2, s.abort).start()
+        threading.Timer(0.2, s.stop).start()
         t0 = time.monotonic()
         with self.assertRaises(ExceptionInstrCommAborted):
             s.query("NOTHING?")
         self.assertLess(time.monotonic() - t0, 0.6)
 
-    def test_abort_during_transfer_sends_clear(self):
+    def test_stop_during_transfer_sends_clear(self):
         sim = SimDevice({"CURV?": b"#510000" + b"x" * 10000 + b"\n"},
                         request_term=b"\n", message=True, chunk=100,
                         chunk_delay=0.01)
         s = make(sim, tx_term="LF", timeout=5.0, chunk_size=100)
-        threading.Timer(0.2, s.abort).start()
-        with self.assertRaises(ExceptionInstrCommAborted):
+        threading.Timer(0.2, s.stop).start()
+        with self.assertRaises(ExceptionInstrCommAborted) as cm:
             s.query_block("CURV?")
         self.assertEqual(sim.clears, 1)
+        self.assertGreater(len(cm.exception.received), 0)    # partial block
 
     def test_mav_wait(self):
         s = make_msg({"delay": 0.2}, {"Q?": "9"}, wait="MAV")
@@ -625,11 +672,11 @@ class TestPyserialLoop(unittest.TestCase):
             self.assertEqual(s.instrument.parity, "E")
         self.assertIsNone(s.instrument)
 
-    def test_timeout_and_abort(self):
+    def test_timeout_and_stop(self):
         with InstrComm("loop://", timeout=0.2) as s:
             with self.assertRaises(ExceptionInstrCommTimeout):
                 s.read_line()
-            threading.Timer(0.15, s.abort).start()
+            threading.Timer(0.15, s.stop).start()
             t0 = time.monotonic()
             with self.assertRaises(ExceptionInstrCommAborted):
                 s.read_line(timeout=None)

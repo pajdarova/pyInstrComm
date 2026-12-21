@@ -35,7 +35,7 @@ Experiment-Skeleton-System project may be removed when sections 1-4 pass.
 | 2.3 | `echo="CHAR"`, `write("ABC")` | passes |
 | 2.4 | `query_frame(b"\x00\x01\x02")` with `Frame(start=b"\x02", length="B", checksum="CRC16_MODBUS", end=b"\x03")` | `b"\x00\x01\x02"` |
 | 2.5 | disconnect the loop, `query("X")` with `timeout=0.5` | `ExceptionInstrCommTimeout` after about 0.5 s |
-| 2.6 | `timeout=None`, `query("X")` in a thread, `abort()` from the main thread | `ExceptionInstrCommAborted` within about 0.1 s |
+| 2.6 | `timeout=None`, `query("X")` in a thread, `stop()` from the main thread | `ExceptionInstrCommAborted` within about 0.1 s |
 | 2.7 | same as 2.6 with Ctrl+C in the console (`:query X`) | KeyboardInterrupt, port still usable |
 | 2.8 | open the port twice (two programs) | second `open()` raises `ExceptionInstrComm` with the OS message |
 | 2.9 | pull the USB adapter out during `query` | `ExceptionInstrComm` "port error", no hang |
@@ -65,16 +65,16 @@ Experiment-Skeleton-System project may be removed when sections 1-4 pass.
 | 4.2 | `log=print_log`: LF + EOI or EOI only? | note it; `rx_term="NONE"` must work in both cases |
 | 4.3 | 1000 x `query("*IDN?")`, measure the time | no error; note ms per query |
 | 4.4 | a slow query (long integration time), `timeout` long enough | the value; `SYST:ERR?` reports no error (no -410/-420 caused by the repeated 0.1 s probe reads) **VERIFY** |
-| 4.5 | same as 4.4 with `abort()` from another thread while waiting | `ExceptionInstrCommAborted` within about 0.1 s; the next `idn()` works **VERIFY** |
+| 4.5 | same as 4.4 with `stop()` from another thread while waiting | `ExceptionInstrCommAborted` within about 0.1 s; the next `idn()` works **VERIFY** |
 | 4.6 | `query("NOTHING")` (no reply), `timeout=0.5` | `ExceptionInstrCommTimeout`; note `SYST:ERR?` **VERIFY** |
 | 4.7 | `read_stb()` before and after a query whose reply has not been read | bit 4 (MAV, 16) set only with a pending reply |
 | 4.8 | `wait="MAV"` and 4.3/4.4 | same results; note the time per query |
 | 4.9 | `write("*SRE 16")`, `wait="SRQ"`, a query | the value; `wait_srq()` after `write("<query>")` returns STB with bits 4 and 6 |
-| 4.10 | `*ESE 1; *SRE 32`, a long operation with `*OPC`, `wait_srq(30)` | returns when the operation completes; abort works |
+| 4.10 | `*ESE 1; *SRE 32`, a long operation with `*OPC`, `wait_srq(30)` | returns when the operation completes; `stop()` works |
 | 4.11 | `clear()` during a long measurement | next `idn()` works |
 | 4.12 | `trigger()` with `TRIG:SOUR BUS` | one reading is taken |
 | 4.13 | `remote()`, `local()` | REM indicator on / off |
-| 4.14 | `query_block(...)` of a large transfer, then again with `abort()` | the announced length; with abort Device Clear is sent and the next `idn()` works |
+| 4.14 | `query_block(...)` of a large transfer, then again with `stop()` | the announced length; with stop Device Clear is sent and the next `idn()` works |
 | 4.15 | `query_values(..., fmt="f" or "d", big_endian=...)` | correct numbers; note the default byte order **VERIFY** |
 | 4.16 | instrument switched off, `idn()` | an exception, no hang |
 | 4.17 | two objects on two GPIB addresses used from two threads | both work |

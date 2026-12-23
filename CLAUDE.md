@@ -17,7 +17,7 @@
 
 - Write detailed documentation of code into the source files. If the documentation is missing, add it in the well readable form.
 
-- Commit and push only when the user asks.
+- Commit only when the user asks. After every commit, always push to GitHub right away, so that the copies on the individual machines do not diverge (Experiment-Skeleton-System depends on this package).
 
 
 # CLAUDE.md - project state
